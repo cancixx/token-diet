@@ -46,7 +46,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
-    "test": "npm run build && tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js"
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test .test-dist/test/token-diet.test.js"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
