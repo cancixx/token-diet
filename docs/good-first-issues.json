@@ -1,0 +1,52 @@
+[
+  {
+    "title": "Add OpenCode session parser (~/.local/share/opencode)",
+    "labels": ["good first issue", "enhancement", "parsers"],
+    "body": "Add a zero-dependency session log parser for OpenCode storage in `src/parsers/sessions.ts`, add `opencode` to `AgentKind` and `--agent` filter, and add unit tests with synthetic fixtures in `test/token-diet.test.ts`."
+  },
+  {
+    "title": "Add Cursor composer/chat token usage parser",
+    "labels": ["good first issue", "enhancement", "parsers"],
+    "body": "Support reading local Cursor workspace usage logs when available on disk (gracefully skipping missing or locked files), with unit tests using a temporary `--home` fixture."
+  },
+  {
+    "title": "Add per-model cost breakdown table to `token-diet audit`",
+    "labels": ["good first issue", "enhancement", "reporting"],
+    "body": "Group session tokens and estimated USD spend by model name in `AuditReport` (`byModel`) and render a concise BY MODEL section in `formatTextReport` and `formatMarkdownPlan`."
+  },
+  {
+    "title": "Support `.token-diet.json` repo configuration file",
+    "labels": ["good first issue", "enhancement", "cli"],
+    "body": "Allow repositories to commit a `.token-diet.json` specifying default `maxTokens`, `maxMcpServers`, `tokensPerMcpServer`, and ignored instruction files for `token-diet check`."
+  },
+  {
+    "title": "Add `--strict` mode and GitHub Actions annotation output (`--format github`)",
+    "labels": ["good first issue", "enhancement", "github-action"],
+    "body": "Emit `::error file=...::` and `::warning file=...::` workflow commands when running `token-diet check --format github` inside GitHub Actions."
+  },
+  {
+    "title": "Detect duplicated rules across CLAUDE.md, AGENTS.md, and GEMINI.md",
+    "labels": ["good first issue", "enhancement", "analyzer"],
+    "body": "Compare normalized headings/paragraphs across project and global instruction files and emit an `OptimizationAction` when >30% of lines are duplicated across files."
+  },
+  {
+    "title": "Add `--project <substring>` filter to `token-diet audit`",
+    "labels": ["good first issue", "enhancement", "cli"],
+    "body": "Allow filtering session analytics to a single repository or workspace path substring via `token-diet audit --project my-app`."
+  },
+  {
+    "title": "Add custom model pricing overrides via `--pricing <file.json>`",
+    "labels": ["good first issue", "enhancement", "analyzer"],
+    "body": "Allow users to pass custom per-million-token pricing JSON (input, cacheRead, cacheCreate, output) for self-hosted or enterprise-discounted models without modifying source code."
+  },
+  {
+    "title": "Add daily token burn sparkline / trend breakdown to text report",
+    "labels": ["good first issue", "enhancement", "reporting"],
+    "body": "Bucket sessions by calendar day (`YYYY-MM-DD`) and display an ASCII 7-day / 30-day token burn trend in `formatTextReport` so users can verify savings after applying `token-diet`."
+  },
+  {
+    "title": "Add Windsurf & Cline MCP config paths to static config scanner",
+    "labels": ["good first issue", "enhancement", "parsers"],
+    "body": "Extend `scanConfigBloat` in `src/parsers/configs.ts` to discover Windsurf (`~/.codeium/windsurf/mcp_config.json`) and Cline MCP configs (extracting server names only, never secrets) with full test coverage."
+  }
+]

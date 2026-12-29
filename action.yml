@@ -1,0 +1,65 @@
+name: 'token-diet'
+description: 'CI context-budget gate that fails PRs when CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, or .mcp.json exceed your per-turn token or MCP server budget.'
+author: 'cancixx'
+
+branding:
+  icon: 'scissors'
+  color: 'green'
+
+inputs:
+  max-tokens:
+    description: 'Maximum allowed project static context tokens per turn (instruction files + project .mcp.json + project skills)'
+    required: false
+    default: '4000'
+  max-mcp-servers:
+    description: 'Maximum allowed active MCP servers in project .mcp.json'
+    required: false
+    default: '4'
+  mcp-tokens:
+    description: 'Estimated schema tokens per MCP server per turn'
+    required: false
+    default: '1200'
+  cwd:
+    description: 'Directory to scan (defaults to repository root)'
+    required: false
+    default: '.'
+  format:
+    description: 'Output format: text or json'
+    required: false
+    default: 'text'
+  node-version:
+    description: 'Node.js version to use'
+    required: false
+    default: '20'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Run token-diet check
+      shell: bash
+      env:
+        INPUT_MAX_TOKENS: ${{ inputs.max-tokens }}
+        INPUT_MAX_MCP_SERVERS: ${{ inputs.max-mcp-servers }}
+        INPUT_MCP_TOKENS: ${{ inputs.mcp-tokens }}
+        INPUT_CWD: ${{ inputs.cwd }}
+        INPUT_FORMAT: ${{ inputs.format }}
+      run: |
+        ARGS=(
+          check
+          --cwd "$INPUT_CWD"
+          --max-tokens "$INPUT_MAX_TOKENS"
+          --max-mcp-servers "$INPUT_MAX_MCP_SERVERS"
+          --mcp-tokens "$INPUT_MCP_TOKENS"
+          --format "$INPUT_FORMAT"
+        )
+
+        if [ -f "${{ github.action_path }}/dist/cli.js" ]; then
+          node "${{ github.action_path }}/dist/cli.js" "${ARGS[@]}"
+        else
+          npx --yes token-diet "${ARGS[@]}"
+        fi
