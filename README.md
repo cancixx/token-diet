@@ -79,6 +79,8 @@ PRIORITIZED OPTIMIZATION PLAN
 
 ---
 
+`BY MODEL` in the text report and Markdown plan shows token totals and estimated USD spend across all sessions. In JSON, `byModel` also counts each session once per model it used. A session that switches models can appear in several rows. Each token counts once. Usage without a reliable model name appears under `unknown`.
+
 ## Supported Real-World Schemas (100% Offline & Read-Only)
 
 | Source | Path | What is read |

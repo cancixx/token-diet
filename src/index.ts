@@ -27,6 +27,8 @@ export type {
   ConfigScanOptions,
   InstructionFileEntry,
   McpConfigEntry,
+  ModelSummary,
+  ModelUsage,
   OptimizationAction,
   ParseOptions,
   SessionRecord,

@@ -11,6 +11,16 @@ export interface TokenTotals {
   totalTokens: number;
 }
 
+export interface ModelUsage {
+  model: string;
+  tokens: TokenTotals;
+  estimatedCostUsd: number;
+}
+
+export interface ModelSummary extends ModelUsage {
+  sessions: number;
+}
+
 export interface SessionRecord {
   id: string;
   agent: AgentKind;
@@ -25,6 +35,8 @@ export interface SessionRecord {
   timestampMs: number;
   tokens: TokenTotals;
   estimatedCostUsd: number;
+  /** Present when the session switched models. */
+  modelUsage?: ModelUsage[];
 }
 
 export interface McpConfigEntry {
@@ -106,6 +118,7 @@ export interface AuditReport {
   estimatedCostUsd: number;
   estimatedWasteUsd: number;
   byAgent: AgentSummary[];
+  byModel: ModelSummary[];
   topSessions: SessionRecord[];
   configBloat: ConfigBloatReport;
   actions: OptimizationAction[];

@@ -318,6 +318,7 @@ describe("token-diet core & CLI", () => {
       assert.equal(sessions.length, 1);
       assert.equal(sessions[0]?.tokens.totalTokens, 42000);
       assert.equal(sessions[0]?.tokens.inputTokens, 42000);
+      assert.equal(runAudit({ homeDir: tmpRoot, cwd: fx.cwd }).byModel[0]?.model, "unknown");
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -342,6 +343,79 @@ describe("token-diet core & CLI", () => {
     assert.ok(!serialized.includes(SECRET_CANARY_3), "Must never leak SECRET_CANARY_3");
   });
 
+  it("prices each Claude message once and includes sessions outside the heaviest five", () => {
+    const homeDir = path.join(fx.root, "mixed");
+    const project = path.join(homeDir, ".claude", "projects", "demo");
+    const line = (id: string, model: string, input_tokens: number) =>
+      JSON.stringify({ type: "assistant", message: { id, model, usage: { input_tokens } } });
+    writeFile(path.join(project, "first.jsonl"), [
+      line("a", "opus", 10_000),
+      line("a", "opus", 20_000),
+      line("b", "haiku", 50_000),
+      line("c", "opus", 20_000),
+    ].join("\n"));
+    for (let i = 0; i < 5; i++) {
+      writeFile(path.join(project, i + ".jsonl"), line("d", "haiku", 10_000));
+    }
+
+    const report = runAudit({ homeDir, cwd: fx.cwd, agent: "claude" });
+    assert.equal(report.topSessions.length, 5);
+    assert.deepEqual(report.byModel.map(m => [m.model, m.sessions, m.tokens.totalTokens, m.estimatedCostUsd]), [
+      ["haiku", 6, 100_000, 0.08],
+      ["opus", 1, 40_000, 0.6],
+    ]);
+    assert.equal(report.tokens.totalTokens, 140_000);
+    assert.equal(report.estimatedCostUsd, 0.68);
+    assert.match(formatTextReport(report), /BY MODEL\n\s+- haiku\s+100,000 tok \| \$0\.08/);
+    assert.ok(formatMarkdownPlan(report).includes("| opus | 40,000 | $0.60 |"));
+  });
+
+  it("attributes only the increase in cumulative Codex counters after a model change", () => {
+    const homeDir = path.join(fx.root, "switch");
+    const turn = (model: string) => ({ type: "turn_context", payload: { model } });
+    const count = (input_tokens: number, cached_input_tokens: number) => ({
+      type: "event_msg",
+      payload: { type: "token_count", info: { total_token_usage: { input_tokens, cached_input_tokens } } },
+    });
+    const events = [
+      turn("gpt-5"), count(100_000, 20_000),
+      turn("no-usage"), count(100_000, 20_000),
+      turn("mini"), count(160_000, 30_000),
+    ];
+    writeFile(path.join(homeDir, ".codex", "sessions", "switch.jsonl"), events.map(e => JSON.stringify(e)).join("\n"));
+    const report = runAudit({ homeDir, cwd: fx.cwd });
+    assert.deepEqual(report.byModel.map(m => [m.model, m.tokens.inputTokens, m.tokens.cacheReadTokens, m.estimatedCostUsd]), [
+      ["gpt-5", 80_000, 20_000, 0.205],
+      ["mini", 50_000, 10_000, 0.0408],
+    ]);
+    assert.equal(report.tokens.totalTokens, 160_000);
+    assert.equal(report.estimatedCostUsd, 0.25);
+
+    // A cache update for the previous model arrived late. Only the session split is known.
+    events.push(turn("other"), count(160_000, 40_000));
+    writeFile(path.join(homeDir, ".codex", "sessions", "switch.jsonl"), events.map(e => JSON.stringify(e)).join("\n"));
+    const late = runAudit({ homeDir, cwd: fx.cwd });
+    assert.deepEqual(late.byModel.map(m => m.model), ["unknown"]);
+    assert.equal(late.tokens.inputTokens, 120_000);
+    assert.equal(late.tokens.totalTokens, 160_000);
+  });
+
+  it("omits empty model tables and keeps unusual labels in one Markdown cell", () => {
+    const homeDir = path.join(fx.root, "labels");
+    const empty = runAudit({ homeDir, cwd: fx.cwd });
+    assert.deepEqual(empty.byModel, []);
+    assert.ok(!formatTextReport(empty).includes("BY MODEL"));
+    assert.ok(!formatMarkdownPlan(empty).includes("BY MODEL"));
+
+    const planner = (model?: string) => JSON.stringify({ type: "PLANNER_RESPONSE", model, input_tokens: 12 });
+    writeFile(path.join(homeDir, ".gemini", "antigravity", "brain", "c", ".system_generated", "logs", "transcript.jsonl"),
+      [planner("test|v2\nfast"), planner()].join("\n"));
+    const report = runAudit({ homeDir, cwd: fx.cwd });
+    assert.ok(report.byModel.some(m => m.model === "unknown" && m.tokens.totalTokens === 12));
+    assert.ok(formatMarkdownPlan(report).includes("| test\\|v2 fast | 12 |"));
+    assert.ok(formatTextReport(report).includes("test|v2 fast"));
+  });
+
   it("computes full audit metrics, prioritized optimization actions, and agent prompt with zero secret leakage", () => {
     const report = runAudit({ homeDir: fx.homeDir, cwd: fx.cwd, days: 30, nowMs: fx.nowMs });
 
@@ -352,6 +426,11 @@ describe("token-diet core & CLI", () => {
     assert.equal(report.tokens.cacheCreateTokens, 1500);
     assert.equal(report.tokens.outputTokens, 3350);
     assert.equal(report.tokens.totalTokens, 56050);
+    assert.deepEqual(report.byModel.map(m => [m.model, m.tokens.totalTokens, m.estimatedCostUsd]), [
+      ["gemini-4-hydrogen-tiered-high", 33500, 0.0325],
+      ["gpt-5-codex", 13600, 0.022],
+      ["claude-sonnet-4-5", 8950, 0.0204],
+    ]);
 
     // Should flag ~/.claude.json MCP bloat (5 servers) AND CLAUDE.md bloat (2000 tokens)
     assert.ok(report.actions.some((a) => a.category === "mcp"));
@@ -396,11 +475,13 @@ describe("token-diet core & CLI", () => {
       [cliPath, "audit", "--home", fx.homeDir, "--cwd", fx.cwd, "--format", "json", "--plan", planOut],
       { encoding: "utf8" },
     );
-    const parsed = JSON.parse(jsonOut) as { sessionCount: number; tokens: { totalTokens: number } };
+    const parsed = JSON.parse(jsonOut) as ReturnType<typeof runAudit>;
     assert.equal(parsed.sessionCount, 3);
     assert.equal(parsed.tokens.totalTokens, 56050);
     assert.ok(fs.existsSync(planOut));
     assert.ok(fs.readFileSync(planOut, "utf8").includes("# Token-Diet Optimization Plan"));
+    assert.equal(parsed.byModel.length, 3);
+    assert.ok(fs.readFileSync(planOut, "utf8").includes("## BY MODEL"));
 
     // audit --agent-prompt
     const promptOut = execFileSync(
