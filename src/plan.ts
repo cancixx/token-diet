@@ -19,6 +19,10 @@ function fmtUsd(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+function modelLabel(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+}
+
 export function formatTextReport(report: AuditReport): string {
   const out: string[] = [];
 
@@ -42,6 +46,13 @@ export function formatTextReport(report: AuditReport): string {
       out.push(
         `  - ${a.agent.padEnd(12)} ${String(a.sessions).padStart(4)} sess | ${String(a.turns).padStart(5)} turns | total ${fmtCompact(a.tokens.totalTokens).padStart(8)} | out ${fmtCompact(a.tokens.outputTokens).padStart(7)} | cache ${fmtPct(a.cacheHitRate).padStart(5)} | ${fmtUsd(a.estimatedCostUsd)}`,
       );
+    }
+  }
+
+  if (report.byModel.length > 0) {
+    out.push("", "BY MODEL");
+    for (const m of report.byModel) {
+      out.push(`  - ${modelLabel(m.model).padEnd(28)} ${fmtNum(m.tokens.totalTokens).padStart(12)} tok | ${fmtUsd(m.estimatedCostUsd)}`);
     }
   }
 
@@ -167,6 +178,14 @@ export function formatMarkdownPlan(report: AuditReport): string {
   out.push(`| Static Context Tax / Turn | ~${fmtNum(report.configBloat.totalStaticTokensPerTurn)} tok |`);
   out.push(`| Est. Spend / Recoverable Waste | ${fmtUsd(report.estimatedCostUsd)} / ~${fmtUsd(report.estimatedWasteUsd)} |`);
   out.push("");
+  if (report.byModel.length > 0) {
+    out.push("## BY MODEL", "", "| Model | Tokens | Est. spend |", "| :--- | ---: | ---: |");
+    for (const m of report.byModel) {
+      const label = modelLabel(m.model).replace(/([\\|`*_~[\]<>])/g, "\\$1");
+      out.push(`| ${label} | ${fmtNum(m.tokens.totalTokens)} | ${fmtUsd(m.estimatedCostUsd)} |`);
+    }
+    out.push("");
+  }
   out.push(`## Action Checklist`);
   out.push("");
 

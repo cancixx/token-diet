@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { addTotals, emptyTotals } from "../totals.js";
 import type { AgentFilter, AgentKind, ParseOptions, SessionRecord, TokenTotals } from "../types.js";
 
 function num(v: unknown): number {
@@ -58,10 +59,31 @@ function walkFiles(dir: string, matcher: (fullPath: string, name: string) => boo
   return results;
 }
 
-function finalizeTotals(t: Omit<TokenTotals, "totalTokens">): TokenTotals {
+type ModelTokens = Map<string, TokenTotals>;
+
+function recordUsage(buckets: ModelTokens, model: string | null, usage: Omit<TokenTotals, "totalTokens">): void {
+  const name = model ?? "unknown";
+  const row = buckets.get(name) ?? emptyTotals();
+  const { inputTokens, cacheReadTokens, cacheCreateTokens, outputTokens } = usage;
+  addTotals(row, { ...usage, totalTokens: inputTokens + cacheReadTokens + cacheCreateTokens + outputTokens });
+  buckets.set(name, row);
+}
+
+function sessionUsage(buckets: ModelTokens) {
+  // Price once per model after deduplication, not once per streaming event.
+  const tokens = emptyTotals();
+  let cost = 0;
+  const modelUsage = Array.from(buckets, ([model, usage]) => {
+    addTotals(tokens, usage);
+    const estimatedCostUsd = estimateSessionCostUsd([model], usage);
+    cost += estimatedCostUsd;
+    return { model, tokens: usage, estimatedCostUsd };
+  });
   return {
-    ...t,
-    totalTokens: t.inputTokens + t.cacheReadTokens + t.cacheCreateTokens + t.outputTokens,
+    tokens,
+    models: [...buckets.keys()],
+    estimatedCostUsd: Math.round(cost * 10000) / 10000,
+    ...(modelUsage.length > 1 ? { modelUsage } : {}),
   };
 }
 
@@ -82,7 +104,7 @@ export function estimateSessionCostUsd(models: string[], tokens: TokenTotals): n
     cacheReadPerM = 1.5;
     cacheCreatePerM = 18.75;
     outputPerM = 75.0;
-  } else if (primary.includes("haiku") || primary.includes("mini") || primary.includes("flash")) {
+  } else if (primary.includes("haiku") || /(^|[^a-z])mini(?![a-z])/.test(primary) || primary.includes("flash")) {
     inputPerM = 0.8;
     cacheReadPerM = 0.08;
     cacheCreatePerM = 1.0;
@@ -133,10 +155,9 @@ function parseClaudeSession(filePath: string): SessionRecord | null {
   const lines = readJsonLines(filePath);
   if (lines.length === 0) return null;
 
-  const models = new Set<string>();
   const byMessageId = new Map<
     string,
-    { input: number; cacheRead: number; cacheCreate: number; output: number; thinking: number; toolCalls: number }
+    { model: string | null; input: number; cacheRead: number; cacheCreate: number; output: number; thinking: number; toolCalls: number }
   >();
   let anonIndex = 0;
   let project = path.basename(path.dirname(filePath));
@@ -164,7 +185,6 @@ function parseClaudeSession(filePath: string): SessionRecord | null {
     if (!msg || typeof msg !== "object") continue;
 
     const model = str(msg.model);
-    if (model) models.add(model);
 
     const usage = msg.usage as Record<string, unknown> | undefined;
     if (!usage || typeof usage !== "object") continue;
@@ -188,10 +208,11 @@ function parseClaudeSession(filePath: string): SessionRecord | null {
     const key = str(msg.id) ?? `anon-${anonIndex++}`;
     const prev = byMessageId.get(key);
     if (!prev) {
-      byMessageId.set(key, { input, cacheRead, cacheCreate, output, thinking, toolCalls });
+      byMessageId.set(key, { model, input, cacheRead, cacheCreate, output, thinking, toolCalls });
     } else {
       // Streaming partial events share the same message.id; keep the max values
       byMessageId.set(key, {
+        model: prev.model ?? model,
         input: Math.max(prev.input, input),
         cacheRead: Math.max(prev.cacheRead, cacheRead),
         cacheCreate: Math.max(prev.cacheCreate, cacheCreate),
@@ -204,43 +225,37 @@ function parseClaudeSession(filePath: string): SessionRecord | null {
 
   if (byMessageId.size === 0) return null;
 
-  let inputTokens = 0;
-  let cacheReadTokens = 0;
-  let cacheCreateTokens = 0;
-  let outputTokens = 0;
-  let thinkingTokens = 0;
+  const usage = new Map<string, TokenTotals>();
   let toolCalls = 0;
   let serialToolTurns = 0;
 
   for (const m of byMessageId.values()) {
-    inputTokens += m.input;
-    cacheReadTokens += m.cacheRead;
-    cacheCreateTokens += m.cacheCreate;
-    outputTokens += m.output;
-    thinkingTokens += m.thinking;
+    recordUsage(usage, m.model, {
+      inputTokens: m.input,
+      cacheReadTokens: m.cacheRead,
+      cacheCreateTokens: m.cacheCreate,
+      outputTokens: m.output,
+      thinkingTokens: m.thinking,
+    });
     toolCalls += m.toolCalls;
     if (m.toolCalls === 1) serialToolTurns += 1;
   }
 
   const mtime = safeStatMtime(filePath);
   const timestampMs = maxTs > 0 ? maxTs : mtime;
-  const tokens = finalizeTotals({ inputTokens, cacheReadTokens, cacheCreateTokens, outputTokens, thinkingTokens });
-  const modelList = [...models];
 
   return {
     id: sessionId,
     agent: "claude",
     filePath,
     project,
-    models: modelList,
+    ...sessionUsage(usage),
     turns: byMessageId.size,
     toolCalls,
     serialToolTurns,
     startedAt: Number.isFinite(minTs) ? new Date(minTs).toISOString() : null,
     endedAt: timestampMs > 0 ? new Date(timestampMs).toISOString() : null,
     timestampMs,
-    tokens,
-    estimatedCostUsd: estimateSessionCostUsd(modelList, tokens),
   };
 }
 
@@ -266,28 +281,16 @@ function parseCodexSession(filePath: string): SessionRecord | null {
   const lines = readJsonLines(filePath);
   if (lines.length === 0) return null;
 
-  const models = new Set<string>();
+  let model: string | null = null;
   let project = path.basename(path.dirname(filePath));
   let sessionId = path.basename(filePath, ".jsonl");
   let minTs = Number.POSITIVE_INFINITY;
   let maxTs = 0;
 
-  // Codex emits cumulative `total_token_usage` and per-turn `last_token_usage`.
-  // Prefer max cumulative totals; fall back to summing `last_token_usage` or direct fields.
+  // The cumulative counters are session-wide, even after a model switch.
   let hasCumulative = false;
-  let cumInputTotal = 0;
-  let cumCached = 0;
-  let cumCacheWrite = 0;
-  let cumOutput = 0;
-  let cumReasoning = 0;
-  let cumTotal = 0;
-
-  let sumInputTotal = 0;
-  let sumCached = 0;
-  let sumCacheWrite = 0;
-  let sumOutput = 0;
-  let sumReasoning = 0;
-  let sumTotal = 0;
+  let totals = extractCodexUsageBlock({});
+  const buckets = new Map<string, typeof totals>();
 
   let tokenEvents = 0;
   let toolCalls = 0;
@@ -310,14 +313,12 @@ function parseCodexSession(filePath: string): SessionRecord | null {
       if (cwdVal) project = cwdVal;
       const idVal = str(payload.id);
       if (idVal) sessionId = idVal;
-      const modelVal = str(payload.model) ?? str(payload.model_provider);
-      if (modelVal) models.add(modelVal);
+      model = str(payload.model);
       continue;
     }
 
     if (rec.type === "turn_context") {
-      const modelVal = str(payload.model);
-      if (modelVal) models.add(modelVal);
+      model = str(payload.model) ?? model;
       continue;
     }
 
@@ -333,77 +334,71 @@ function parseCodexSession(filePath: string): SessionRecord | null {
       const totalUsage = info.total_token_usage as Record<string, unknown> | undefined;
       const lastUsage = info.last_token_usage as Record<string, unknown> | undefined;
 
-      if (totalUsage && typeof totalUsage === "object") {
-        const u = extractCodexUsageBlock(totalUsage);
-        if (u.input > 0 || u.cached > 0 || u.output > 0 || u.cacheWrite > 0 || u.total > 0) {
-          hasCumulative = true;
-          tokenEvents += 1;
-          cumInputTotal = Math.max(cumInputTotal, u.input);
-          cumCached = Math.max(cumCached, u.cached);
-          cumCacheWrite = Math.max(cumCacheWrite, u.cacheWrite);
-          cumOutput = Math.max(cumOutput, u.output);
-          cumReasoning = Math.max(cumReasoning, u.reasoning);
-          cumTotal = Math.max(cumTotal, u.total);
-        }
-      } else if (lastUsage && typeof lastUsage === "object") {
-        const u = extractCodexUsageBlock(lastUsage);
-        if (u.input > 0 || u.cached > 0 || u.output > 0 || u.cacheWrite > 0 || u.total > 0) {
-          tokenEvents += 1;
-          sumInputTotal += u.input;
-          sumCached += u.cached;
-          sumCacheWrite += u.cacheWrite;
-          sumOutput += u.output;
-          sumReasoning += u.reasoning;
-          sumTotal += u.total;
-        }
-      } else {
-        const u = extractCodexUsageBlock(info);
-        if (u.input > 0 || u.cached > 0 || u.output > 0 || u.cacheWrite > 0 || u.total > 0) {
-          tokenEvents += 1;
-          sumInputTotal += u.input;
-          sumCached += u.cached;
-          sumCacheWrite += u.cacheWrite;
-          sumOutput += u.output;
-          sumReasoning += u.reasoning;
-          sumTotal += u.total;
-        }
+      const isTotal = !!totalUsage && typeof totalUsage === "object";
+      const block = isTotal ? totalUsage : lastUsage && typeof lastUsage === "object" ? lastUsage : info;
+      const u = extractCodexUsageBlock(block);
+      if (!(u.input || u.cached || u.output || u.cacheWrite || u.total)) continue;
+      tokenEvents += 1;
+
+      // A cumulative snapshot covers earlier per-turn records. Never charge both.
+      if (isTotal && !hasCumulative) {
+        hasCumulative = true;
+        totals = extractCodexUsageBlock({});
+        buckets.clear();
       }
+      if (!isTotal && hasCumulative) continue;
+
+      const name = model ?? "unknown";
+      const row = buckets.get(name) ?? extractCodexUsageBlock({});
+      for (const k of Object.keys(u) as (keyof typeof u)[]) {
+        const delta = isTotal ? Math.max(0, u[k] - totals[k]) : u[k];
+        row[k] += delta;
+        totals[k] += delta;
+      }
+      buckets.set(name, row);
     }
   }
 
   if (tokenEvents === 0) return null;
 
-  const rawInput = hasCumulative ? cumInputTotal : sumInputTotal;
-  const cacheReadTokens = hasCumulative ? cumCached : sumCached;
-  const cacheCreateTokens = hasCumulative ? cumCacheWrite : sumCacheWrite;
-  const outputTokens = hasCumulative ? cumOutput : sumOutput;
-  const thinkingTokens = hasCumulative ? cumReasoning : sumReasoning;
-  const reportedTotal = hasCumulative ? cumTotal : sumTotal;
-  // OpenAI/Codex `input_tokens` includes cached tokens; if a provider reports only `total_tokens`, attribute it to input.
-  let inputTokens = rawInput >= cacheReadTokens ? rawInput - cacheReadTokens : rawInput;
-  if (inputTokens === 0 && cacheReadTokens === 0 && cacheCreateTokens === 0 && outputTokens === 0 && reportedTotal > 0) {
-    inputTokens = reportedTotal;
+  // A delayed cache count can cross a model boundary. Preserve the known
+  // session totals instead of inventing negative uncached input for a model.
+  const includesCache = totals.input >= totals.cached;
+  if (includesCache && [...buckets.values()].some(u => u.input < u.cached)) {
+    buckets.clear();
+    buckets.set("unknown", totals);
+  }
+
+  const detailed = totals.input || totals.cached || totals.cacheWrite || totals.output;
+  const usage = new Map<string, TokenTotals>();
+  for (const [name, u] of buckets) {
+    const uncached = includesCache ? u.input - u.cached : u.input;
+    const inputTokens = detailed ? uncached : u.total;
+    if (!(inputTokens || u.cached || u.cacheWrite || u.output || u.reasoning)) continue;
+    recordUsage(usage, name, {
+      inputTokens,
+      cacheReadTokens: u.cached,
+      cacheCreateTokens: u.cacheWrite,
+      outputTokens: u.output,
+      thinkingTokens: u.reasoning,
+    });
   }
 
   const mtime = safeStatMtime(filePath);
   const timestampMs = maxTs > 0 ? maxTs : mtime;
-  const tokens = finalizeTotals({ inputTokens, cacheReadTokens, cacheCreateTokens, outputTokens, thinkingTokens });
-  const modelList = [...models];
 
   return {
     id: sessionId,
     agent: "codex",
     filePath,
     project,
-    models: modelList.length > 0 ? modelList : ["codex"],
+    ...sessionUsage(usage),
     turns: tokenEvents,
     toolCalls,
     serialToolTurns: 0,
     startedAt: Number.isFinite(minTs) ? new Date(minTs).toISOString() : null,
     endedAt: timestampMs > 0 ? new Date(timestampMs).toISOString() : null,
     timestampMs,
-    tokens,
-    estimatedCostUsd: estimateSessionCostUsd(modelList, tokens),
   };
 }
 
@@ -411,7 +406,7 @@ function parseAntigravitySession(filePath: string): SessionRecord | null {
   const lines = readJsonLines(filePath);
   if (lines.length === 0) return null;
 
-  const models = new Set<string>();
+  const usage = new Map<string, TokenTotals>();
   // Path shape: <home>/.gemini/antigravity/brain/<conv-id>/.system_generated/logs/transcript.jsonl
   const logsDir = path.dirname(filePath);
   const sysDir = path.dirname(logsDir);
@@ -421,9 +416,6 @@ function parseAntigravitySession(filePath: string): SessionRecord | null {
   let minTs = Number.POSITIVE_INFINITY;
   let maxTs = 0;
   let turns = 0;
-  let inputTokens = 0;
-  let cacheReadTokens = 0;
-  let outputTokens = 0;
   let toolCalls = 0;
   let serialToolTurns = 0;
 
@@ -438,9 +430,6 @@ function parseAntigravitySession(filePath: string): SessionRecord | null {
       if (ts > maxTs) maxTs = ts;
     }
 
-    const model = str(rec.model);
-    if (model) models.add(model);
-
     const inp = num(rec.input_tokens);
     const cacheRead = num(rec.cache_read_tokens);
     const out = num(rec.output_tokens);
@@ -449,9 +438,13 @@ function parseAntigravitySession(filePath: string): SessionRecord | null {
     if (inp === 0 && cacheRead === 0 && out === 0 && tcCount === 0) continue;
 
     turns += 1;
-    inputTokens += inp;
-    cacheReadTokens += cacheRead;
-    outputTokens += out;
+    recordUsage(usage, str(rec.model), {
+      inputTokens: inp,
+      cacheReadTokens: cacheRead,
+      cacheCreateTokens: 0,
+      outputTokens: out,
+      thinkingTokens: 0,
+    });
     toolCalls += tcCount;
     if (tcCount === 1) serialToolTurns += 1;
   }
@@ -460,29 +453,18 @@ function parseAntigravitySession(filePath: string): SessionRecord | null {
 
   const mtime = safeStatMtime(filePath);
   const timestampMs = maxTs > 0 ? maxTs : mtime;
-  const tokens = finalizeTotals({
-    inputTokens,
-    cacheReadTokens,
-    cacheCreateTokens: 0,
-    outputTokens,
-    thinkingTokens: 0,
-  });
-  const modelList = [...models];
-
   return {
     id: sessionId,
     agent: "antigravity",
     filePath,
     project: `antigravity/${sessionId.slice(0, 8)}`,
-    models: modelList.length > 0 ? modelList : ["antigravity"],
+    ...sessionUsage(usage),
     turns,
     toolCalls,
     serialToolTurns,
     startedAt: Number.isFinite(minTs) ? new Date(minTs).toISOString() : null,
     endedAt: timestampMs > 0 ? new Date(timestampMs).toISOString() : null,
     timestampMs,
-    tokens,
-    estimatedCostUsd: estimateSessionCostUsd(modelList, tokens),
   };
 }
 

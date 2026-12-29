@@ -1,5 +1,6 @@
 import { scanConfigBloat } from "./parsers/configs.js";
 import { discoverAndParseSessions } from "./parsers/sessions.js";
+import { addTotals, emptyTotals } from "./totals.js";
 import type {
   ActionSeverity,
   AgentKind,
@@ -9,32 +10,13 @@ import type {
   BudgetCheckResult,
   ConfigBloatReport,
   ConfigScanOptions,
+  ModelSummary,
   OptimizationAction,
   SessionRecord,
   TokenTotals,
 } from "./types.js";
 
 export const PACKAGE_VERSION = "0.1.0";
-
-function emptyTotals(): TokenTotals {
-  return {
-    inputTokens: 0,
-    cacheReadTokens: 0,
-    cacheCreateTokens: 0,
-    outputTokens: 0,
-    thinkingTokens: 0,
-    totalTokens: 0,
-  };
-}
-
-function addTotals(target: TokenTotals, src: TokenTotals): void {
-  target.inputTokens += src.inputTokens;
-  target.cacheReadTokens += src.cacheReadTokens;
-  target.cacheCreateTokens += src.cacheCreateTokens;
-  target.outputTokens += src.outputTokens;
-  target.thinkingTokens += src.thinkingTokens;
-  target.totalTokens += src.totalTokens;
-}
 
 function computeCacheHitRate(tokens: TokenTotals): number {
   const promptTotal = tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreateTokens;
@@ -67,6 +49,28 @@ function buildAgentSummaries(sessions: SessionRecord[]): AgentSummary[] {
       estimatedCostUsd: Math.round(b.cost * 100) / 100,
     }))
     .sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens);
+}
+
+function buildModelSummaries(sessions: SessionRecord[]): ModelSummary[] {
+  const rows = new Map<string, ModelSummary>();
+  for (const session of sessions) {
+    const parts = session.modelUsage ?? [
+      { model: session.models[0] ?? "unknown", tokens: session.tokens, estimatedCostUsd: session.estimatedCostUsd },
+    ];
+    for (const { model, tokens, estimatedCostUsd } of parts) {
+      let row = rows.get(model);
+      if (!row) {
+        row = { model, sessions: 0, tokens: emptyTotals(), estimatedCostUsd: 0 };
+        rows.set(model, row);
+      }
+      row.sessions += 1;
+      addTotals(row.tokens, tokens);
+      row.estimatedCostUsd += estimatedCostUsd;
+    }
+  }
+  return [...rows.values()]
+    .map(row => ({ ...row, estimatedCostUsd: Math.round(row.estimatedCostUsd * 10000) / 10000 }))
+    .sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens || a.model.localeCompare(b.model, "en"));
 }
 
 function fmtEn(n: number): string {
@@ -268,6 +272,7 @@ export function runAudit(options: AuditOptions = {}): AuditReport {
     estimatedCostUsd: Math.round(totalCostUsd * 100) / 100,
     estimatedWasteUsd,
     byAgent: buildAgentSummaries(sessions),
+    byModel: buildModelSummaries(sessions),
     topSessions: sessions.slice(0, 5),
     configBloat,
     actions,
