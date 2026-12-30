@@ -1,5 +1,5 @@
 {
-  "name": "token-diet",
+  "name": "@cancixx/token-diet",
   "version": "0.1.0",
   "description": "All-in-one Input + Output Token Optimizer CLI, GitHub Action, and Unified Meta-Skill for AI coding agents (Claude Code, Codex CLI, Antigravity, Cursor, OpenCode).",
   "license": "MIT",

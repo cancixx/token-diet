@@ -61,5 +61,5 @@ runs:
         if [ -f "${{ github.action_path }}/dist/cli.js" ]; then
           node "${{ github.action_path }}/dist/cli.js" "${ARGS[@]}"
         else
-          npx --yes token-diet "${ARGS[@]}"
+          npx --yes @cancixx/token-diet "${ARGS[@]}"
         fi
