@@ -8,6 +8,7 @@ export {
 export { discoverAndParseSessions, estimateSessionCostUsd } from "./parsers/sessions.js";
 export {
   formatAgentPrompt,
+  formatBudgetGithubAnnotations,
   formatBudgetTextReport,
   formatJsonReport,
   formatMarkdownPlan,
@@ -27,6 +28,7 @@ export type {
   ConfigScanOptions,
   InstructionFileEntry,
   McpConfigEntry,
+  ModelSummary,
   OptimizationAction,
   ParseOptions,
   SessionRecord,

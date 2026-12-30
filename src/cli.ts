@@ -6,6 +6,7 @@ import { checkProjectBudget, PACKAGE_VERSION, runAudit } from "./analyzer.js";
 import { DEFAULT_TOKENS_PER_MCP_SERVER, scanConfigBloat } from "./parsers/configs.js";
 import {
   formatAgentPrompt,
+  formatBudgetGithubAnnotations,
   formatBudgetTextReport,
   formatJsonReport,
   formatMarkdownPlan,
@@ -25,6 +26,7 @@ Usage:
 Audit options:
   --days <N>                     Lookback window in days (default: 30; 0 = all time)
   --agent <filter>               all | claude | codex | antigravity (default: all)
+  --project <substring>          Case-insensitive filter matching session project/path
   --home <dir>                   Override home directory (useful for testing)
   --cwd <dir>                    Override project working directory
   --mcp-tokens <N>               Estimated tokens per MCP server/turn (default: ${DEFAULT_TOKENS_PER_MCP_SERVER})
@@ -35,7 +37,7 @@ Audit options:
 Check / MCP options:
   --max-tokens <N>               Max project static context tokens/turn (default: 4000)
   --max-mcp-servers <N>          Max project .mcp.json servers (default: 4)
-  --format <text|json>           Output format (default: text)
+  --format <text|json|github>    Output format (check supports github annotations; default: text)
 
 Global flags:
   -v, --version                  Print version
@@ -90,6 +92,7 @@ export function runCli(argv: string[]): number {
   if (command === "audit") {
     let days = 30;
     let agent: AgentFilter = "all";
+    let project: string | undefined;
     let homeDir: string | undefined;
     let cwd: string | undefined;
     let tokensPerMcpServer = DEFAULT_TOKENS_PER_MCP_SERVER;
@@ -108,6 +111,9 @@ export function runCli(argv: string[]): number {
           throw new Error(`Invalid --agent value: ${val}. Use all|claude|codex|antigravity.`);
         }
         agent = val;
+        i++;
+      } else if (arg === "--project") {
+        project = getValue(rest, i, arg);
         i++;
       } else if (arg === "--home") {
         homeDir = getValue(rest, i, arg);
@@ -135,7 +141,7 @@ export function runCli(argv: string[]): number {
       }
     }
 
-    const report = runAudit({ days, agent, homeDir, cwd, tokensPerMcpServer });
+    const report = runAudit({ days, agent, project, homeDir, cwd, tokensPerMcpServer });
 
     if (planPath) {
       const resolvedPlan = path.resolve(planPath);
@@ -193,7 +199,7 @@ export function runCli(argv: string[]): number {
     let tokensPerMcpServer = DEFAULT_TOKENS_PER_MCP_SERVER;
     let maxTokens = 4000;
     let maxMcpServers = 4;
-    let format: "text" | "json" = "text";
+    let format: "text" | "json" | "github" = "text";
 
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!;
@@ -214,8 +220,8 @@ export function runCli(argv: string[]): number {
         i++;
       } else if (arg === "--format") {
         const val = getValue(rest, i, arg);
-        if (val !== "text" && val !== "json") {
-          throw new Error(`Invalid --format value: ${val}. Use text|json.`);
+        if (val !== "text" && val !== "json" && val !== "github") {
+          throw new Error(`Invalid --format value: ${val}. Use text|json|github.`);
         }
         format = val;
         i++;
@@ -225,7 +231,13 @@ export function runCli(argv: string[]): number {
     }
 
     const result = checkProjectBudget({ homeDir, cwd, tokensPerMcpServer, maxTokens, maxMcpServers });
-    process.stdout.write(`${format === "json" ? formatJsonReport(result) : formatBudgetTextReport(result)}\n`);
+    const rendered =
+      format === "json"
+        ? formatJsonReport(result)
+        : format === "github"
+          ? formatBudgetGithubAnnotations(result, cwd)
+          : formatBudgetTextReport(result);
+    process.stdout.write(`${rendered}\n`);
     return result.passed ? 0 : 1;
   }
 

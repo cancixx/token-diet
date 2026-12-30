@@ -9,12 +9,13 @@ import type {
   BudgetCheckResult,
   ConfigBloatReport,
   ConfigScanOptions,
+  ModelSummary,
   OptimizationAction,
   SessionRecord,
   TokenTotals,
 } from "./types.js";
 
-export const PACKAGE_VERSION = "0.1.0";
+export const PACKAGE_VERSION = "0.2.0";
 
 function emptyTotals(): TokenTotals {
   return {
@@ -67,6 +68,62 @@ function buildAgentSummaries(sessions: SessionRecord[]): AgentSummary[] {
       estimatedCostUsd: Math.round(b.cost * 100) / 100,
     }))
     .sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens);
+}
+
+function buildModelSummaries(sessions: SessionRecord[]): ModelSummary[] {
+  const map = new Map<
+    string,
+    {
+      sessions: number;
+      turns: number;
+      inputTokens: number;
+      cacheReadTokens: number;
+      cacheCreateTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      estCostUsd: number;
+    }
+  >();
+
+  for (const s of sessions) {
+    const model = s.models[0] ?? "unknown";
+    let bucket = map.get(model);
+    if (!bucket) {
+      bucket = {
+        sessions: 0,
+        turns: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estCostUsd: 0,
+      };
+      map.set(model, bucket);
+    }
+    bucket.sessions += 1;
+    bucket.turns += s.turns;
+    bucket.inputTokens += s.tokens.inputTokens;
+    bucket.cacheReadTokens += s.tokens.cacheReadTokens;
+    bucket.cacheCreateTokens += s.tokens.cacheCreateTokens;
+    bucket.outputTokens += s.tokens.outputTokens;
+    bucket.totalTokens += s.tokens.totalTokens;
+    bucket.estCostUsd += s.estimatedCostUsd;
+  }
+
+  return [...map.entries()]
+    .map(([model, b]) => ({
+      model,
+      sessions: b.sessions,
+      turns: b.turns,
+      inputTokens: b.inputTokens,
+      cacheReadTokens: b.cacheReadTokens,
+      cacheCreateTokens: b.cacheCreateTokens,
+      outputTokens: b.outputTokens,
+      totalTokens: b.totalTokens,
+      estCostUsd: Math.round(b.estCostUsd * 10000) / 10000,
+    }))
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.estCostUsd - a.estCostUsd);
 }
 
 function fmtEn(n: number): string {
@@ -259,6 +316,7 @@ export function runAudit(options: AuditOptions = {}): AuditReport {
     generatedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
     days,
     agentFilter,
+    projectFilter: options.project?.trim() || null,
     sessionCount: sessions.length,
     totalTurns,
     totalToolCalls,
@@ -268,6 +326,7 @@ export function runAudit(options: AuditOptions = {}): AuditReport {
     estimatedCostUsd: Math.round(totalCostUsd * 100) / 100,
     estimatedWasteUsd,
     byAgent: buildAgentSummaries(sessions),
+    byModel: buildModelSummaries(sessions),
     topSessions: sessions.slice(0, 5),
     configBloat,
     actions,

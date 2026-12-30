@@ -267,6 +267,7 @@ function parseCodexSession(filePath: string): SessionRecord | null {
   if (lines.length === 0) return null;
 
   const models = new Set<string>();
+  let providerFallback: string | null = null;
   let project = path.basename(path.dirname(filePath));
   let sessionId = path.basename(filePath, ".jsonl");
   let minTs = Number.POSITIVE_INFINITY;
@@ -310,8 +311,10 @@ function parseCodexSession(filePath: string): SessionRecord | null {
       if (cwdVal) project = cwdVal;
       const idVal = str(payload.id);
       if (idVal) sessionId = idVal;
-      const modelVal = str(payload.model) ?? str(payload.model_provider);
+      const modelVal = str(payload.model);
       if (modelVal) models.add(modelVal);
+      const provVal = str(payload.model_provider);
+      if (provVal) providerFallback = provVal;
       continue;
     }
 
@@ -388,14 +391,14 @@ function parseCodexSession(filePath: string): SessionRecord | null {
   const mtime = safeStatMtime(filePath);
   const timestampMs = maxTs > 0 ? maxTs : mtime;
   const tokens = finalizeTotals({ inputTokens, cacheReadTokens, cacheCreateTokens, outputTokens, thinkingTokens });
-  const modelList = [...models];
+  const modelList = models.size > 0 ? [...models] : providerFallback ? [providerFallback] : ["codex"];
 
   return {
     id: sessionId,
     agent: "codex",
     filePath,
     project,
-    models: modelList.length > 0 ? modelList : ["codex"],
+    models: modelList,
     turns: tokenEvents,
     toolCalls,
     serialToolTurns: 0,
@@ -539,6 +542,15 @@ export function discoverAndParseSessions(options: ParseOptions = {}): SessionRec
     }
   }
 
-  sessions.sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens);
-  return sessions;
+  const projectNeedle = options.project?.trim().toLowerCase() || null;
+  const filtered = projectNeedle
+    ? sessions.filter(
+        (s) =>
+          s.project.toLowerCase().includes(projectNeedle) ||
+          s.filePath.toLowerCase().includes(projectNeedle),
+      )
+    : sessions;
+
+  filtered.sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens);
+  return filtered;
 }

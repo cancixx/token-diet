@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import type { AuditReport, BudgetCheckResult, ConfigBloatReport } from "./types.js";
 
 function fmtNum(n: number): string {
@@ -22,7 +23,8 @@ function fmtUsd(usd: number): string {
 export function formatTextReport(report: AuditReport): string {
   const out: string[] = [];
 
-  out.push(`token-diet v${report.version} — AI Agent Token Audit (last ${report.days}d, agent=${report.agentFilter})`);
+  const projectSuffix = report.projectFilter ? `, project=${report.projectFilter}` : "";
+  out.push(`token-diet v${report.version} — AI Agent Token Audit (last ${report.days}d, agent=${report.agentFilter}${projectSuffix})`);
   out.push("=".repeat(72));
   out.push("");
   out.push("SESSION USAGE SUMMARY");
@@ -41,6 +43,17 @@ export function formatTextReport(report: AuditReport): string {
     for (const a of report.byAgent) {
       out.push(
         `  - ${a.agent.padEnd(12)} ${String(a.sessions).padStart(4)} sess | ${String(a.turns).padStart(5)} turns | total ${fmtCompact(a.tokens.totalTokens).padStart(8)} | out ${fmtCompact(a.tokens.outputTokens).padStart(7)} | cache ${fmtPct(a.cacheHitRate).padStart(5)} | ${fmtUsd(a.estimatedCostUsd)}`,
+      );
+    }
+  }
+
+  if (report.byModel.length > 0) {
+    out.push("");
+    out.push("BY MODEL");
+    for (const m of report.byModel) {
+      const name = m.model.length > 32 ? `${m.model.slice(0, 29)}...` : m.model;
+      out.push(
+        `  - ${name.padEnd(32)} ${String(m.turns).padStart(5)} turns | total ${fmtCompact(m.totalTokens).padStart(8)} | in ${fmtCompact(m.inputTokens).padStart(7)} | cache ${fmtCompact(m.cacheReadTokens).padStart(8)} | out ${fmtCompact(m.outputTokens).padStart(7)} | ${fmtUsd(m.estCostUsd)}`,
       );
     }
   }
@@ -144,6 +157,84 @@ export function formatBudgetTextReport(result: BudgetCheckResult): string {
   return out.join("\n");
 }
 
+function escapeGithubAnnotation(msg: string): string {
+  return msg.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+
+function toRelFile(filePath: string, fallback: string, cwd?: string): string {
+  if (cwd) {
+    const rel = path.relative(path.resolve(cwd), path.resolve(filePath)).replace(/\\/g, "/");
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return rel;
+  }
+  return fallback.replace(/\\/g, "/");
+}
+
+export function formatBudgetGithubAnnotations(result: BudgetCheckResult, cwd?: string): string {
+  const out: string[] = [];
+  const projectInstr = result.configBloat.instructionFiles.filter((f) => f.scope === "project");
+  const projectMcp = result.configBloat.mcpConfigs.filter((c) => c.scope === "project");
+
+  const contributors: Array<{ file: string; tokens: number }> = [
+    ...projectInstr.map((f) => ({
+      file: toRelFile(f.filePath, f.label, cwd),
+      tokens: f.estimatedTokens,
+    })),
+    ...projectMcp.map((c) => ({
+      file: toRelFile(c.filePath, ".mcp.json", cwd),
+      tokens: c.estimatedTokensPerTurn,
+    })),
+  ].sort((a, b) => b.tokens - a.tokens);
+
+  const primaryFile = contributors[0]?.file ?? ".";
+
+  if (result.actualProjectTokens > result.maxTokens) {
+    const topNote = contributors[0]
+      ? ` Largest contributor: ${contributors[0].file} (~${fmtNum(contributors[0].tokens)} tokens/turn).`
+      : "";
+    out.push(
+      `::error file=${primaryFile}::${escapeGithubAnnotation(
+        `Project static context is ${fmtNum(result.actualProjectTokens)} tokens/turn (budget: ${fmtNum(result.maxTokens)}).${topNote}`,
+      )}`,
+    );
+  } else if (result.maxTokens > 0 && result.actualProjectTokens / result.maxTokens >= 0.8) {
+    out.push(
+      `::warning file=${primaryFile}::${escapeGithubAnnotation(
+        `Project static context is nearing budget (${fmtNum(result.actualProjectTokens)} / ${fmtNum(result.maxTokens)} tokens/turn).`,
+      )}`,
+    );
+  }
+
+  if (result.actualProjectMcpServers > result.maxMcpServers) {
+    const mcpFile = projectMcp[0] ? toRelFile(projectMcp[0].filePath, ".mcp.json", cwd) : ".mcp.json";
+    const names = projectMcp.flatMap((c) => c.serverNames).join(", ");
+    const suffix = names ? ` (${names})` : "";
+    out.push(
+      `::error file=${mcpFile}::${escapeGithubAnnotation(
+        `Project .mcp.json defines ${result.actualProjectMcpServers} MCP servers (budget: ${result.maxMcpServers})${suffix}.`,
+      )}`,
+    );
+  }
+
+  for (const f of projectInstr) {
+    if (f.estimatedTokens >= 1500) {
+      const rel = toRelFile(f.filePath, f.label, cwd);
+      out.push(
+        `::warning file=${rel}::${escapeGithubAnnotation(
+          `${f.label} adds ~${fmtNum(f.estimatedTokens)} tokens/turn (${fmtNum(f.lines)} lines). Consider compressing to <=900 tokens.`,
+        )}`,
+      );
+    }
+  }
+
+  if (out.length === 0) {
+    out.push(
+      `token-diet check: PASS (${fmtNum(result.actualProjectTokens)} / ${fmtNum(result.maxTokens)} tokens/turn, ${result.actualProjectMcpServers} / ${result.maxMcpServers} MCP servers)`,
+    );
+  }
+
+  return out.join("\n");
+}
+
 export function formatJsonReport(data: unknown): string {
   return JSON.stringify(data, null, 2);
 }
@@ -152,7 +243,8 @@ export function formatMarkdownPlan(report: AuditReport): string {
   const out: string[] = [];
   out.push(`# Token-Diet Optimization Plan`);
   out.push("");
-  out.push(`Generated: \`${report.generatedAt}\` | Window: last \`${report.days}\` days | Filter: \`${report.agentFilter}\``);
+  const projectMeta = report.projectFilter ? ` | Project: \`${report.projectFilter}\`` : "";
+  out.push(`Generated: \`${report.generatedAt}\` | Window: last \`${report.days}\` days | Filter: \`${report.agentFilter}\`${projectMeta}`);
   out.push("");
   out.push(`## Baseline Snapshot`);
   out.push("");
@@ -166,6 +258,20 @@ export function formatMarkdownPlan(report: AuditReport): string {
   out.push(`| Cache Hit Rate | ${fmtPct(report.cacheHitRate)} |`);
   out.push(`| Static Context Tax / Turn | ~${fmtNum(report.configBloat.totalStaticTokensPerTurn)} tok |`);
   out.push(`| Est. Spend / Recoverable Waste | ${fmtUsd(report.estimatedCostUsd)} / ~${fmtUsd(report.estimatedWasteUsd)} |`);
+
+  if (report.byModel.length > 0) {
+    out.push("");
+    out.push(`## BY MODEL`);
+    out.push("");
+    out.push(`| Model | Turns | Input | Cache Read | Cache Create | Output | Total | Est. Cost |`);
+    out.push(`| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |`);
+    for (const m of report.byModel) {
+      out.push(
+        `| \`${m.model}\` | ${fmtNum(m.turns)} | ${fmtNum(m.inputTokens)} | ${fmtNum(m.cacheReadTokens)} | ${fmtNum(m.cacheCreateTokens)} | ${fmtNum(m.outputTokens)} | ${fmtNum(m.totalTokens)} | ${fmtUsd(m.estCostUsd)} |`,
+      );
+    }
+  }
+
   out.push("");
   out.push(`## Action Checklist`);
   out.push("");

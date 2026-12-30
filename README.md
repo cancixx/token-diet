@@ -24,21 +24,26 @@ Most coding-agent bills aren't blown by a single huge prompt — they bleed out 
 
 ## Quick Start
 
+Published on npm as **`@cancixx/token-diet`** (binary: `token-diet`):
+
 ```bash
 # 1. Run a full 30-day audit across Claude Code, Codex CLI, Antigravity + MCP/instruction bloat
-npx token-diet audit
+npx @cancixx/token-diet audit
 
-# 2. Generate a ready-to-feed prompt for your AI agent to trim identified sinks
-npx token-diet audit --agent-prompt
+# 2. Audit a single repo with case-insensitive --project filtering
+npx @cancixx/token-diet audit --project my-app
 
-# 3. Export a Markdown optimization checklist
-npx token-diet audit --days 14 --plan TOKEN_DIET_PLAN.md
+# 3. Generate a ready-to-feed prompt for your AI agent to trim identified sinks
+npx @cancixx/token-diet audit --agent-prompt
 
-# 4. Scan only static MCP + CLAUDE.md / AGENTS.md / skills overhead
-npx token-diet mcp
+# 4. Export a Markdown optimization checklist (includes BY MODEL breakdown)
+npx @cancixx/token-diet audit --days 14 --plan TOKEN_DIET_PLAN.md
 
-# 5. Install the Unified Token-Diet Meta-Skill into your project
-npx token-diet skill --out .agents/skills/token-diet/SKILL.md
+# 5. Scan only static MCP + CLAUDE.md / AGENTS.md / skills overhead
+npx @cancixx/token-diet mcp
+
+# 6. Install the Unified Token-Diet Meta-Skill into your project
+npx @cancixx/token-diet skill --out .agents/skills/token-diet/SKILL.md
 ```
 
 ---
@@ -46,7 +51,7 @@ npx token-diet skill --out .agents/skills/token-diet/SKILL.md
 ## Example Output
 
 ```text
-token-diet v0.1.0 — AI Agent Token Audit (last 30d, agent=all)
+token-diet v0.2.0 — AI Agent Token Audit (last 30d, agent=all)
 ========================================================================
 
 SESSION USAGE SUMMARY
@@ -58,6 +63,10 @@ SESSION USAGE SUMMARY
   Total tokens      : 17.27M (17,273,620)
   Cache hit rate    : 83.7% | Output/Input ratio: 1.8%
   Est. spend / waste: $18.42 total | ~$5.95 recoverable waste
+
+BY MODEL
+  - claude-sonnet-4-5                  412 turns | total   11.40M | in   1.10M | cache    9.40M | out  210.0K | $12.15
+  - gpt-5-codex                        206 turns | total    5.87M | in  740.1K | cache    4.80M | out  102.6K | $6.27
 
 STATIC CONTEXT OVERHEAD (RE-SENT EVERY TURN)
   MCP servers       : 9 entries (7 unique) -> ~10,800 tok/turn
@@ -108,6 +117,7 @@ jobs:
         with:
           max-tokens: '4000'
           max-mcp-servers: '4'
+          format: 'github' # emits ::error file=...:: and ::warning file=...:: PR annotations
 ```
 
 Exit codes:
@@ -122,7 +132,7 @@ Exit codes:
 Install into any agent harness (`skills.sh`, Claude Code, Codex CLI, Antigravity, Cursor, OpenCode):
 
 ```bash
-npx token-diet skill --out .agents/skills/token-diet/SKILL.md
+npx @cancixx/token-diet skill --out .agents/skills/token-diet/SKILL.md
 ```
 
 Combines five proven mechanisms into one lightweight skill:
@@ -138,14 +148,15 @@ Combines five proven mechanisms into one lightweight skill:
 
 ```text
 token-diet audit [--days N] [--agent all|claude|codex|antigravity]
-                 [--home <dir>] [--cwd <dir>] [--mcp-tokens N]
-                 [--plan <path>] [--agent-prompt] [--format text|json]
+                 [--project <substring>] [--home <dir>] [--cwd <dir>]
+                 [--mcp-tokens N] [--plan <path>] [--agent-prompt]
+                 [--format text|json]
 
 token-diet mcp   [--home <dir>] [--cwd <dir>] [--mcp-tokens N]
                  [--format text|json]
 
 token-diet check [--cwd <dir>] [--max-tokens N] [--max-mcp-servers N]
-                 [--mcp-tokens N] [--format text|json]
+                 [--mcp-tokens N] [--format text|json|github]
 
 token-diet skill [--out <path>]
 ```

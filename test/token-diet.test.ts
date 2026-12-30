@@ -7,7 +7,12 @@ import { after, before, describe, it } from "node:test";
 import { checkProjectBudget, runAudit } from "../src/analyzer.js";
 import { scanConfigBloat } from "../src/parsers/configs.js";
 import { discoverAndParseSessions } from "../src/parsers/sessions.js";
-import { formatAgentPrompt, formatMarkdownPlan, formatTextReport } from "../src/plan.js";
+import {
+  formatAgentPrompt,
+  formatBudgetGithubAnnotations,
+  formatMarkdownPlan,
+  formatTextReport,
+} from "../src/plan.js";
 
 const SECRET_CANARY_1 = "sk-ant-api03-SUPER_SECRET_CLAUDE_KEY_999";
 const SECRET_CANARY_2 = "ghp_SUPER_SECRET_GITHUB_TOKEN_XYZ123";
@@ -382,12 +387,78 @@ describe("token-diet core & CLI", () => {
     assert.equal(passRes.violations.length, 0);
   });
 
+  it("aggregates per-model tokens and cost in AuditReport.byModel and renders BY MODEL", () => {
+    const report = runAudit({ homeDir: fx.homeDir, cwd: fx.cwd, days: 30, nowMs: fx.nowMs });
+
+    assert.equal(report.byModel.length, 3);
+    assert.deepEqual(
+      report.byModel.map((m) => m.model),
+      ["gemini-4-hydrogen-tiered-high", "gpt-5-codex", "claude-sonnet-4-5"],
+    );
+
+    const claudeModel = report.byModel.find((m) => m.model === "claude-sonnet-4-5");
+    if (!claudeModel) assert.fail("expected claude-sonnet-4-5 in byModel");
+    assert.equal(claudeModel.turns, 2);
+    assert.equal(claudeModel.inputTokens, 1200);
+    assert.equal(claudeModel.cacheReadTokens, 6000);
+    assert.equal(claudeModel.cacheCreateTokens, 1000);
+    assert.equal(claudeModel.outputTokens, 750);
+    assert.equal(claudeModel.totalTokens, 8950);
+    assert.ok(claudeModel.estCostUsd > 0);
+
+    const sumTotal = report.byModel.reduce((acc, m) => acc + m.totalTokens, 0);
+    assert.equal(sumTotal, report.tokens.totalTokens);
+
+    const text = formatTextReport(report);
+    assert.ok(text.includes("BY MODEL"));
+    assert.ok(text.includes("claude-sonnet-4-5"));
+    assert.ok(text.includes("gpt-5-codex"));
+
+    const md = formatMarkdownPlan(report);
+    assert.ok(md.includes("## BY MODEL"));
+    assert.ok(md.includes("| `claude-sonnet-4-5` |"));
+    assert.ok(md.includes("| `gpt-5-codex` |"));
+  });
+
+  it("filters sessions case-insensitively by --project substring matching project or filePath", () => {
+    const byProject = runAudit({ homeDir: fx.homeDir, cwd: fx.cwd, project: "DEMO-APP", days: 30, nowMs: fx.nowMs });
+    assert.equal(byProject.sessionCount, 1);
+    assert.equal(byProject.projectFilter, "DEMO-APP");
+    assert.equal(byProject.byAgent[0]?.agent, "claude");
+    assert.equal(byProject.byModel[0]?.model, "claude-sonnet-4-5");
+    assert.ok(formatTextReport(byProject).includes("project=DEMO-APP"));
+    assert.ok(formatMarkdownPlan(byProject).includes("Project: `DEMO-APP`"));
+
+    const byFilePath = discoverAndParseSessions({ homeDir: fx.homeDir, project: "rollout-1", days: 30, nowMs: fx.nowMs });
+    assert.equal(byFilePath.length, 1);
+    assert.equal(byFilePath[0]?.agent, "codex");
+
+    const noMatch = discoverAndParseSessions({ homeDir: fx.homeDir, project: "does-not-exist", days: 30, nowMs: fx.nowMs });
+    assert.equal(noMatch.length, 0);
+  });
+
+  it("emits GitHub Actions ::error and ::warning annotations for check --format github", () => {
+    // Exceeds both maxTokens (4500 > 4000) and maxMcpServers (2 > 1), plus CLAUDE.md >= 1500 tokens
+    const failRes = checkProjectBudget({ homeDir: fx.homeDir, cwd: fx.cwd, maxTokens: 4000, maxMcpServers: 1 });
+    const failAnnotations = formatBudgetGithubAnnotations(failRes, fx.cwd);
+    assert.ok(failAnnotations.includes("::error file=.mcp.json::Project static context is 4,500 tokens/turn (budget: 4,000)."));
+    assert.ok(failAnnotations.includes("::error file=.mcp.json::Project .mcp.json defines 2 MCP servers (budget: 1) (localdb, stripe)."));
+    assert.ok(failAnnotations.includes("::warning file=CLAUDE.md::CLAUDE.md adds ~2,000 tokens/turn"));
+
+    // Passing budget but near limit (4500/5000 = 90%) emits only warnings, no errors
+    const warnRes = checkProjectBudget({ homeDir: fx.homeDir, cwd: fx.cwd, maxTokens: 5000, maxMcpServers: 4 });
+    const warnAnnotations = formatBudgetGithubAnnotations(warnRes, fx.cwd);
+    assert.ok(!warnAnnotations.includes("::error "));
+    assert.ok(warnAnnotations.includes("::warning file=.mcp.json::Project static context is nearing budget (4,500 / 5,000 tokens/turn)."));
+    assert.ok(warnAnnotations.includes("::warning file=CLAUDE.md::"));
+  });
+
   it("executes built CLI subcommands with expected exit codes and outputs", () => {
     const cliPath = path.resolve("dist", "cli.js");
 
     // --version
     const ver = execFileSync(process.execPath, [cliPath, "--version"], { encoding: "utf8" }).trim();
-    assert.equal(ver, "0.1.0");
+    assert.equal(ver, "0.2.0");
 
     // audit --json + --plan
     const planOut = path.join(fx.root, "OUT_PLAN.md");
@@ -396,11 +467,29 @@ describe("token-diet core & CLI", () => {
       [cliPath, "audit", "--home", fx.homeDir, "--cwd", fx.cwd, "--format", "json", "--plan", planOut],
       { encoding: "utf8" },
     );
-    const parsed = JSON.parse(jsonOut) as { sessionCount: number; tokens: { totalTokens: number } };
+    const parsed = JSON.parse(jsonOut) as {
+      sessionCount: number;
+      tokens: { totalTokens: number };
+      byModel: Array<{ model: string; totalTokens: number }>;
+    };
     assert.equal(parsed.sessionCount, 3);
     assert.equal(parsed.tokens.totalTokens, 56050);
+    assert.equal(parsed.byModel.length, 3);
     assert.ok(fs.existsSync(planOut));
-    assert.ok(fs.readFileSync(planOut, "utf8").includes("# Token-Diet Optimization Plan"));
+    const planText = fs.readFileSync(planOut, "utf8");
+    assert.ok(planText.includes("# Token-Diet Optimization Plan"));
+    assert.ok(planText.includes("## BY MODEL"));
+
+    // audit --project <substring>
+    const projJson = execFileSync(
+      process.execPath,
+      [cliPath, "audit", "--home", fx.homeDir, "--cwd", fx.cwd, "--project", "codex-proj", "--format", "json"],
+      { encoding: "utf8" },
+    );
+    const projParsed = JSON.parse(projJson) as { sessionCount: number; projectFilter: string; byModel: Array<{ model: string }> };
+    assert.equal(projParsed.sessionCount, 1);
+    assert.equal(projParsed.projectFilter, "codex-proj");
+    assert.equal(projParsed.byModel[0]?.model, "gpt-5-codex");
 
     // audit --agent-prompt
     const promptOut = execFileSync(
@@ -428,6 +517,24 @@ describe("token-diet core & CLI", () => {
       exitCode = (err as { status?: number }).status ?? 0;
     }
     assert.equal(exitCode, 1);
+
+    // check --format github emits ::error and ::warning annotations and exits with code 1
+    let ghExitCode = 0;
+    let ghStdout = "";
+    try {
+      execFileSync(
+        process.execPath,
+        [cliPath, "check", "--home", fx.homeDir, "--cwd", fx.cwd, "--max-tokens", "3000", "--max-mcp-servers", "1", "--format", "github"],
+        { encoding: "utf8", stdio: "pipe" },
+      );
+    } catch (err) {
+      const e = err as { status?: number; stdout?: string };
+      ghExitCode = e.status ?? 0;
+      ghStdout = e.stdout ?? "";
+    }
+    assert.equal(ghExitCode, 1);
+    assert.ok(ghStdout.includes("::error file=.mcp.json::"));
+    assert.ok(ghStdout.includes("::warning file=CLAUDE.md::"));
 
     // unknown command exits with code 2
     let badCode = 0;

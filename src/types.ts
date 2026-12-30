@@ -92,11 +92,24 @@ export interface AgentSummary {
   estimatedCostUsd: number;
 }
 
+export interface ModelSummary {
+  model: string;
+  sessions: number;
+  turns: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheCreateTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estCostUsd: number;
+}
+
 export interface AuditReport {
   version: string;
   generatedAt: string;
   days: number;
   agentFilter: AgentFilter;
+  projectFilter: string | null;
   sessionCount: number;
   totalTurns: number;
   totalToolCalls: number;
@@ -106,6 +119,7 @@ export interface AuditReport {
   estimatedCostUsd: number;
   estimatedWasteUsd: number;
   byAgent: AgentSummary[];
+  byModel: ModelSummary[];
   topSessions: SessionRecord[];
   configBloat: ConfigBloatReport;
   actions: OptimizationAction[];
@@ -116,6 +130,7 @@ export interface ParseOptions {
   cwd?: string;
   days?: number;
   agent?: AgentFilter;
+  project?: string;
   nowMs?: number;
 }
 

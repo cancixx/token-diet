@@ -24,7 +24,7 @@ inputs:
     required: false
     default: '.'
   format:
-    description: 'Output format: text or json'
+    description: 'Output format: text, json, or github (GitHub Actions annotations)'
     required: false
     default: 'text'
   node-version:
