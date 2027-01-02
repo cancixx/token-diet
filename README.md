@@ -136,7 +136,7 @@ npx @cancixx/token-diet skill --out .agents/skills/token-diet/SKILL.md
 ```
 
 Combines five proven mechanisms into one lightweight skill:
-1. **First-Run Self-Audit Protocol** (`npx token-diet audit --agent-prompt`)
+1. **First-Run Self-Audit Protocol** (`npx @cancixx/token-diet audit --agent-prompt`)
 2. **Minimal-Diff Engineering** (smallest complete fix, zero speculative abstractions)
 3. **Ultra-Terse High-Signal Output** (answer first, exact paths/commands/numbers, zero ceremony)
 4. **Parallel Tool Batching & Bounded Reads** (cut turn count & protect prompt cache)

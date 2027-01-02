@@ -15,7 +15,7 @@ When activated in a new repository or when the user asks to optimize/audit token
 
 1. Run the offline local audit and generate a targeted optimization prompt:
    ```bash
-   npx --yes token-diet audit --agent-prompt
+   npx --yes @cancixx/token-diet audit --agent-prompt
    ```
 2. Inspect the top measured sinks:
    - Static per-turn tax (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, installed skill count)
@@ -25,7 +25,7 @@ When activated in a new repository or when the user asks to optimize/audit token
    - Propose exact trims to bloated project instruction files (keep every concrete rule, path, and command; delete fluff and duplicated prose).
    - Flag idle MCP servers to disable per-project or globally.
    - Ask before modifying global user config files. Never print or expose API keys, tokens, or env values.
-4. Re-run `npx --yes token-diet mcp` after approved edits to prove the per-turn token reduction.
+4. Re-run `npx --yes @cancixx/token-diet mcp` after approved edits to prove the per-turn token reduction.
 
 ---
 
@@ -65,4 +65,4 @@ Every mounted MCP server injects ~1,000–2,000 schema tokens on **every single 
 
 - Keep at most 1–2 always-on servers globally.
 - Move repo-specific servers into project `.mcp.json` or mount them only for the task, then remove/disable when done.
-- Gate PRs against context creep with the `token-diet` GitHub Action (`npx token-diet check --max-tokens 4000 --max-mcp-servers 4`).
+- Gate PRs against context creep with the `token-diet` GitHub Action (`npx --yes @cancixx/token-diet check --max-tokens 4000 --max-mcp-servers 4`).

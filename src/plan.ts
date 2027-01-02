@@ -354,9 +354,9 @@ export function formatAgentPrompt(report: AuditReport): string {
     topActions,
     "",
     "### Execution Protocol",
-    "1. Install the unified `token-diet` skill (`npx token-diet skill --out .agents/skills/token-diet/SKILL.md`) if not already present.",
+    "1. Install the unified `token-diet` skill (`npx @cancixx/token-diet skill --out .agents/skills/token-diet/SKILL.md`) if not already present.",
     "2. Inspect each flagged instruction file and propose a compressed version that preserves every concrete rule, command, and path while cutting filler/duplication by 40-60%. Ask before overwriting global config files.",
     "3. Review flagged MCP servers with me: disable servers not needed for this repo and keep always-on servers minimal.",
-    "4. Re-run `npx token-diet mcp` after edits and show the exact before/after per-turn token reduction.",
+    "4. Re-run `npx @cancixx/token-diet mcp` after edits and show the exact before/after per-turn token reduction.",
   ].join("\n");
 }
